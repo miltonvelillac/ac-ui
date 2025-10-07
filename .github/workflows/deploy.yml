@@ -12,32 +12,50 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
+      # 👉 Si tu proyecto está en la raíz, deja así.
+      #    Si está en /apps/ui, añade working-directory en los pasos (ver más abajo).
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Build Next.js app
-        run: |
-          npm ci --omit=dev
-          npm run build
+      # ⚠️ IMPORTANTE: para compilar, NO omitas devDependencies
+      - name: Install deps (for build)
+        run: npm ci
 
-      - name: Deploy to Lightsail via SSH
+      - name: Build Next.js
+        run: npm run build
+
+      # 💡 Verifica que realmente existe .next antes de copiar
+      - name: List build artifacts (debug)
+        run: |
+          pwd
+          ls -la
+          ls -la .next || true
+          ls -la public || true
+
+      # 🔁 Opción A: copiar múltiples rutas con comas (NO uses espacios)
+      - name: Deploy artifacts to Lightsail via SCP
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.LIGHTSAIL_HOST }}
           username: ${{ secrets.LIGHTSAIL_USER }}
           key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
-          source: ".next package.json next.config.js public/"
+          source: ".next/**,public/**,package.json,package-lock.json,next.config.js,next.config.mjs"
           target: "/home/ec2-user/apps/tu-repo"
+          strip_components: 0
+          overwrite: true
 
-      - name: Restart service
+      # 🔧 En el servidor, instala solo prod deps y reinicia
+      - name: Restart service on server
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.LIGHTSAIL_HOST }}
           username: ${{ secrets.LIGHTSAIL_USER }}
           key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
           script: |
+            set -e
             cd /home/ec2-user/apps/tu-repo
             npm ci --omit=dev
             sudo systemctl restart nextapp
