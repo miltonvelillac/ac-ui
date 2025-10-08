@@ -1,61 +1,54 @@
-name: Deploy Next.js to Lightsail
+- name: Provision & restart on server (systemd)
+  uses: appleboy/ssh-action@v1.0.3
+  with:
+    host: ${{ secrets.LIGHTSAIL_HOST }}
+    username: ${{ secrets.LIGHTSAIL_USER }}
+    key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+    script: |
+      set -e
 
-on:
-  push:
-    branches: [ "main" ]
+      # 1) Variables
+      APP_DIR="/home/ec2-user/apps/tu-repo"
+      SERVICE_NAME="nextapp"
+      PORT="4000"
+      NODE_PATH="/usr/bin/node"   # Amazon Linux 2023 (Lightsail)
 
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
+      # 2) Asegurar carpeta y contenido
+      mkdir -p "$APP_DIR"
+      cd "$APP_DIR"
 
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
+      # 3) Crear/actualizar unit file de systemd (idempotente)
+      sudo bash -c "cat >/etc/systemd/system/${SERVICE_NAME}.service" <<EOF
+      [Unit]
+      Description=Next.js App
+      After=network.target
 
-      # 👉 Si tu proyecto está en la raíz, deja así.
-      #    Si está en /apps/ui, añade working-directory en los pasos (ver más abajo).
+      [Service]
+      Type=simple
+      User=ec2-user
+      WorkingDirectory=${APP_DIR}
+      ExecStart=${NODE_PATH} ${APP_DIR}/node_modules/next/dist/bin/next start -p ${PORT}
+      Restart=always
+      Environment=NODE_ENV=production
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
+      [Install]
+      WantedBy=multi-user.target
+      EOF
 
-      # ⚠️ IMPORTANTE: para compilar, NO omitas devDependencies
-      - name: Install deps (for build)
-        run: npm ci
+      # 4) Recargar systemd
+      sudo systemctl daemon-reload
 
-      - name: Build Next.js
-        run: npm run build
+      # 5) Instalar solo prod deps (package.json debe existir en ${APP_DIR})
+      if [ -f package-lock.json ]; then
+        npm ci --omit=dev
+      else
+        npm install --omit=dev
+      fi
 
-      # 💡 Verifica que realmente existe .next antes de copiar
-      - name: List build artifacts (debug)
-        run: |
-          pwd
-          ls -la
-          ls -la .next || true
-          ls -la public || true
+      # 6) Habilitar y (re)iniciar el servicio
+      sudo systemctl enable ${SERVICE_NAME}
+      sudo systemctl restart ${SERVICE_NAME}
+      sudo systemctl status ${SERVICE_NAME} --no-pager -l || true
 
-      # 🔁 Opción A: copiar múltiples rutas con comas (NO uses espacios)
-      - name: Deploy artifacts to Lightsail via SCP
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.LIGHTSAIL_HOST }}
-          username: ${{ secrets.LIGHTSAIL_USER }}
-          key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
-          source: ".next/**,public/**,package.json,package-lock.json,next.config.js,next.config.mjs"
-          target: "/home/ec2-user/apps/tu-repo"
-          strip_components: 0
-          overwrite: true
-
-      # 🔧 En el servidor, instala solo prod deps y reinicia
-      - name: Restart service on server
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.LIGHTSAIL_HOST }}
-          username: ${{ secrets.LIGHTSAIL_USER }}
-          key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
-          script: |
-            set -e
-            cd /home/ec2-user/apps/tu-repo
-            npm ci --omit=dev
-            sudo systemctl restart nextapp
+      # 7) Comprobaciones útiles
+      ss -lntp | grep -E ':4000' || true
